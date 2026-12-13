@@ -12,6 +12,7 @@ import { sessionMiddleware } from "@/lib/session-middleware";
 import { isAllowed } from "@/lib/permissions";
 import { rateLimit } from "@/lib/rate-limit";
 import { totalAfterSubtotalChange } from "@/lib/order-totals";
+import { invalidateStockCache, stockCrossedZero } from "@/lib/stock";
 import { sameOrderNumber, toOrderSummary } from "@/features/order/server/track-order";
 import { toCustomerOrder } from "@/features/order/server/customer-order";
 import { setActivityMeta, summarizeNames, titleCase, type ActivityChange } from "@/features/activity/server/log-activity";
@@ -333,6 +334,7 @@ const app = new Hono()
     // was awaited individually with nothing to roll the others back. Every
     // write is now collected here and run inside one Postgres transaction,
     // the same pattern checkout/POS use for order creation.
+    const stockFlipped: string[] = [];
     await db.transaction(async (tx) => {
       const statements: PromiseLike<unknown>[] = [];
 
@@ -403,13 +405,15 @@ const app = new Hono()
         // Apply inventory stock adjustments
         for (const [productId, delta] of stockDeltas.entries()) {
           if (delta !== 0) {
-            statements.push(
-              tx.update(products)
-                .set({
-                  stock: sql`GREATEST(0, ${products.stock} + ${delta})`,
-                })
-                .where(eq(products.id, productId))
-            );
+            const [adjusted] = await tx.update(products)
+              .set({
+                stock: sql`GREATEST(0, ${products.stock} + ${delta})`,
+              })
+              .where(eq(products.id, productId))
+              .returning({ stock: products.stock });
+            if (adjusted && stockCrossedZero(adjusted.stock, delta)) {
+              stockFlipped.push(productId);
+            }
           }
         }
 
@@ -461,6 +465,7 @@ const app = new Hono()
 
       for (const statement of statements) await statement;
     });
+    invalidateStockCache(stockFlipped);
 
     const updatedOrder = await db.query.orders.findFirst({
       where: eq(orders.id, id),
@@ -562,6 +567,7 @@ const app = new Hono()
 
     // The status flip above is now guaranteed exclusive, so batching the
     // restock + timeline entry together no longer needs its own guard.
+    const backInStock: string[] = [];
     await db.transaction(async (tx) => {
       await tx.insert(orderTimelineEvents).values({
         orderId: id,
@@ -576,12 +582,17 @@ const app = new Hono()
       if (restock) {
         for (const item of order.items) {
           if (!item.productId) continue;
-          await tx.update(products)
+          const [restocked] = await tx.update(products)
             .set({ stock: sql`${products.stock} + ${item.quantity}` })
-            .where(eq(products.id, item.productId));
+            .where(eq(products.id, item.productId))
+            .returning({ stock: products.stock });
+          if (restocked && stockCrossedZero(restocked.stock, item.quantity)) {
+            backInStock.push(item.productId);
+          }
         }
       }
     });
+    invalidateStockCache(backInStock);
 
     const updatedOrder = await db.query.orders.findFirst({
       where: eq(orders.id, id),
@@ -693,6 +704,7 @@ const app = new Hono()
 
     // The status flip above is now guaranteed exclusive, so batching the
     // restock + timeline entry together no longer needs its own guard.
+    const backInStock: string[] = [];
     await db.transaction(async (tx) => {
       await tx.insert(orderTimelineEvents).values({
         orderId: id,
@@ -707,12 +719,17 @@ const app = new Hono()
       if (restock) {
         for (const item of order.items) {
           if (!item.productId) continue;
-          await tx.update(products)
+          const [restocked] = await tx.update(products)
             .set({ stock: sql`${products.stock} + ${item.quantity}` })
-            .where(eq(products.id, item.productId));
+            .where(eq(products.id, item.productId))
+            .returning({ stock: products.stock });
+          if (restocked && stockCrossedZero(restocked.stock, item.quantity)) {
+            backInStock.push(item.productId);
+          }
         }
       }
     });
+    invalidateStockCache(backInStock);
 
     const updatedOrder = await db.query.orders.findFirst({
       where: eq(orders.id, id),
@@ -876,6 +893,7 @@ const app = new Hono()
       return c.json({ error: "Refund amount changed by another request, please retry" }, 409);
     }
 
+    const backInStock: string[] = [];
     await db.transaction(async (tx) => {
       await tx.insert(orderTimelineEvents).values({
         orderId: id,
@@ -892,12 +910,17 @@ const app = new Hono()
       if (restock && becameFull) {
         for (const item of order.items) {
           if (!item.productId) continue;
-          await tx.update(products)
+          const [restocked] = await tx.update(products)
             .set({ stock: sql`${products.stock} + ${item.quantity}` })
-            .where(eq(products.id, item.productId));
+            .where(eq(products.id, item.productId))
+            .returning({ stock: products.stock });
+          if (restocked && stockCrossedZero(restocked.stock, item.quantity)) {
+            backInStock.push(item.productId);
+          }
         }
       }
     });
+    invalidateStockCache(backInStock);
 
     const updatedOrder = await db.query.orders.findFirst({
       where: eq(orders.id, id),

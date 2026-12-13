@@ -95,7 +95,9 @@ export default function ImagesClientPage() {
   // matches what's visible here.
   const categoryOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    rows.forEach((r) => counts.set(r.categoryLabel, (counts.get(r.categoryLabel) || 0) + 1));
+    // Only in-stock images are synced, so only those are counted. A category
+    // with none stays listed: syncing it clears it from the cache.
+    rows.forEach((r) => counts.set(r.categoryLabel, (counts.get(r.categoryLabel) || 0) + (r.isAvailable ? 1 : 0)));
     return Array.from(counts.entries())
       .map(([label, count]) => ({ label, count }))
       .sort((a, b) => a.label.localeCompare(b.label));
@@ -110,16 +112,12 @@ export default function ImagesClientPage() {
     }
 
     const selectedCategorySet = new Set(selectedSyncCategories);
-    const targetRows = rows.filter((r) => selectedCategorySet.has(r.categoryLabel));
-
-    if (targetRows.length === 0) {
-      toast.error("No images found in selected categories");
-      return;
-    }
+    const targetRows = rows.filter((r) => r.isAvailable && selectedCategorySet.has(r.categoryLabel));
 
     const BATCH_SIZE = 15;
     const batches: ImageRow[][] = [];
-    for (let i = 0; i < targetRows.length; i += BATCH_SIZE) {
+    // At least one batch: with nothing in stock, an empty one clears the cache.
+    for (let i = 0; i === 0 || i < targetRows.length; i += BATCH_SIZE) {
       batches.push(targetRows.slice(i, i + BATCH_SIZE));
     }
 
@@ -138,6 +136,9 @@ export default function ImagesClientPage() {
 
         await syncProductsToSheet.mutateAsync({
           clear: isFirst,
+          // Sent as well as the rows, so a category that is entirely out of
+          // stock today is still remembered for the automatic resync.
+          categories: selectedSyncCategories,
           products: batch.map((r) => ({
             name: r.productName,
             category: r.categoryLabel,
@@ -337,7 +338,7 @@ export default function ImagesClientPage() {
             <DialogDescription>
               {isSyncing
                 ? "Sending product images to n8n and uploading Facebook message attachments. Please keep this open."
-                : "Pick the categories to sync. Selected products and images will be sent directly to n8n to refresh Facebook message attachments and update the Product Cache table."}
+                : "Pick the categories to sync. Only in-stock products and their images will be sent directly to n8n to refresh Facebook message attachments and update the Product Cache table."}
             </DialogDescription>
           </DialogHeader>
 
@@ -414,7 +415,7 @@ export default function ImagesClientPage() {
                       />
                       <span className="text-sm font-medium">{cat.label}</span>
                     </div>
-                    <span className="text-xs text-muted-foreground">{cat.count} image(s)</span>
+                    <span className="text-xs text-muted-foreground">{cat.count} in-stock image(s)</span>
                   </label>
                 ))
               )}

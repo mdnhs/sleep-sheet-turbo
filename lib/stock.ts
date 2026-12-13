@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { invalidateFeed } from "@/lib/meta-catalog/cache";
+import { scheduleProductCacheSync } from "@/lib/product-cache-sync";
 
 /**
  * Query for an atomic, oversell-proof stock decrement — call `tx.execute()`
@@ -61,8 +62,8 @@ export function soldOutProductIds(result: unknown): string[] {
 }
 
 /**
- * Drop the storefront's cached product data — but only when a sale actually
- * changed what the cache can show.
+ * Drop the storefront's cached product data and resync n8n — but only when a
+ * stock change actually changed what they can show.
  *
  * This used to run on every sale. It calls invalidateFeed(), which fires
  * revalidateTag(cacheTag("products")) and revalidateTag(cacheTag("categories")), throwing away
@@ -82,7 +83,16 @@ export function soldOutProductIds(result: unknown): string[] {
  * Product and category edits still invalidate unconditionally: those change
  * names, prices and images, which the cache very much does render.
  */
-export function invalidateStockCache(soldOut: string[]) {
-  if (soldOut.length === 0) return;
+export function invalidateStockCache(changedIds: string[]) {
+  if (changedIds.length === 0) return;
   invalidateFeed();
+  scheduleProductCacheSync();
+}
+
+/**
+ * Whether adding `delta` to a product's stock, leaving `newStock`, moved it
+ * between in stock and out of stock.
+ */
+export function stockCrossedZero(newStock: number, delta: number): boolean {
+  return delta > 0 ? newStock <= delta : newStock <= 0;
 }

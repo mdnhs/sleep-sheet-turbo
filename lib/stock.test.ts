@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insufficientStockProductId, stockDecrementQuery } from "@/lib/stock";
+import { insufficientStockProductId, stockCrossedZero, stockDecrementQuery } from "@/lib/stock";
 
 describe("insufficientStockProductId", () => {
   it("extracts the productId from a decrement_stock_or_fail exception", () => {
@@ -64,5 +64,23 @@ describe("stockDecrementQuery", () => {
       .map((chunk) => (typeof chunk === "string" ? "" : (chunk as { value: string[] }).value.join("")))
       .join("");
     expect(sqlText).toContain("decrement_stock_or_fail");
+  });
+});
+
+describe("stockCrossedZero", () => {
+  it("is true when a restock brings a product back from zero", () => {
+    expect(stockCrossedZero(2, 2)).toBe(true);
+  });
+
+  it("is false when a restocked product already had stock", () => {
+    expect(stockCrossedZero(5, 2)).toBe(false);
+  });
+
+  it("is true when a deduction leaves nothing", () => {
+    expect(stockCrossedZero(0, -1)).toBe(true);
+  });
+
+  it("is false when a deduction leaves some stock", () => {
+    expect(stockCrossedZero(1, -1)).toBe(false);
   });
 });

@@ -11,6 +11,7 @@ import { carts, cartItems, orders, orderTimelineEvents, products } from "@/db/sc
 import { createBkashPayment, getBkashConfig } from "@/lib/bkash";
 import { matchesIssuedPayment, paymentIdRef } from "@/lib/bkash-reference";
 import { recordPaymentLog } from "@/lib/payment-logger";
+import { invalidateStockCache, stockCrossedZero } from "@/lib/stock";
 
 export const BKASH_METHOD = "BKASH";
 
@@ -91,6 +92,7 @@ export async function failBkashOrder(orderId: string, reason: string): Promise<b
     .returning({ id: orders.id });
   if (!updated) return false;
 
+  const backInStock: string[] = [];
   await db.transaction(async (tx) => {
     await tx.insert(orderTimelineEvents).values({
       orderId,
@@ -99,12 +101,17 @@ export async function failBkashOrder(orderId: string, reason: string): Promise<b
     });
     for (const item of order.items) {
       if (!item.productId) continue;
-      await tx
+      const [restocked] = await tx
         .update(products)
         .set({ stock: sql`${products.stock} + ${item.quantity}` })
-        .where(eq(products.id, item.productId));
+        .where(eq(products.id, item.productId))
+        .returning({ stock: products.stock });
+      if (restocked && stockCrossedZero(restocked.stock, item.quantity)) {
+        backInStock.push(item.productId);
+      }
     }
   });
+  invalidateStockCache(backInStock);
   return true;
 }
 
