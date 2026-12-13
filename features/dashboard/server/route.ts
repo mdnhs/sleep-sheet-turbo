@@ -9,6 +9,7 @@ import { imageStorage } from '@/lib/imageStorage';
 import { deleteImageFromStorage } from '@/lib/deleteImage';
 import { sessionMiddleware } from '@/lib/session-middleware';
 import { invalidateFeed } from '@/lib/meta-catalog/cache';
+import { scheduleProductCacheSync } from '@/lib/product-cache-sync';
 import { can, isAllowed } from "@/lib/permissions";
 import { sanitizeRichText } from "@/lib/sanitize";
 import { setActivityMeta, summarizeNames, type ActivityChange } from "@/features/activity/server/log-activity";
@@ -358,6 +359,9 @@ app.post('/upload',sessionMiddleware, async (c) => {
       }
 
       invalidateFeed();
+      if ((existingProduct.stock > 0) !== (newProduct.stock > 0)) {
+        scheduleProductCacheSync();
+      }
 
       // Same safety net as on create.
       const savedVideo = videoCheck.url;
@@ -719,6 +723,7 @@ app.patch(
     }
 
     invalidateFeed();
+    if ((existing.stock > 0) !== (updated.stock > 0)) scheduleProductCacheSync();
 
     const changes: ActivityChange[] = [];
     if (rest.name !== undefined && rest.name !== existing.name) changes.push({ label: "Name", from: existing.name, to: rest.name });

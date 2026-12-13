@@ -5,11 +5,12 @@ import { sessionMiddleware } from "@/lib/session-middleware";
 import { appendOrdersToSheet, type SheetOrderRow } from "@/lib/google-sheets";
 import { replaceProductsSheet, type ProductSheetRow } from "@/lib/google-sheets-products";
 import { db } from "@/db";
-import { orders, products, categories } from "@/db/schema";
+import { orders } from "@/db/schema";
 import { eq, inArray } from "drizzle-orm";
 import { getSetting } from "@/lib/settings/read";
 import { isAllowed } from "@/lib/permissions";
 import { productCacheWebhookUrl } from "@/features/google-sheets/product-cache-webhook";
+import { productRowsForCategories, rememberSyncSelection } from "@/lib/product-cache-sync";
 import { setActivityMeta, summarizeNames } from "@/features/activity/server/log-activity";
 
 function formatOrderChannel(saleType: string | null | undefined, reference: string | null | undefined, storeName: string): string {
@@ -178,28 +179,7 @@ const app = new Hono()
         if (incomingProducts && incomingProducts.length > 0) {
           rows = incomingProducts;
         } else if (categoryLabels && categoryLabels.length > 0) {
-          const matchedCategories = await db.query.categories.findMany({
-            where: inArray(categories.label, categoryLabels),
-          });
-          const categoryIds = matchedCategories.map((cat) => cat.id);
-
-          const productsList = categoryIds.length
-            ? await db.query.products.findMany({
-                where: inArray(products.categoryId, categoryIds),
-                with: { category: true },
-              })
-            : [];
-
-          rows = productsList.flatMap((product) =>
-            // A product with no images still gets one row, with no image URL.
-            (product.images?.length ? product.images : [""]).map((imageUrl) => ({
-              name: product.name,
-              category: product.category?.label ?? "Uncategorized",
-              price: product.price,
-              isAvailable: product.stock > 0,
-              imageUrl,
-            }))
-          );
+          rows = await productRowsForCategories(categoryLabels);
         }
 
         // Send directly to n8n Product Cache Sync Webhook
@@ -218,8 +198,17 @@ const app = new Hono()
           throw new Error(`n8n webhook responded with status ${n8nRes.status}`);
         }
 
+        // What automatic stock syncs will resend. The sync itself already
+        // succeeded, so failing to record it must not fail the request.
+        await rememberSyncSelection(
+          categoryLabels?.length ? categoryLabels : rows.map((row) => row.category),
+          clear ?? true,
+        ).catch((err) => {
+          console.warn("Could not remember the synced categories:", err);
+        });
+
         // Optional non-blocking background update for Google Sheets (if configured and clear is true)
-        if (clear && rows.length > 0) {
+        if (clear) {
           replaceProductsSheet(rows).catch((err) => {
             console.warn("Background Google Sheets sync warning (non-fatal):", err);
           });

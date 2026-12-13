@@ -31,7 +31,7 @@ export function setCachedFeed(format: FeedFormat, data: string): CacheEntry {
   return entry
 }
 
-import { revalidateTag } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { purgeCdn } from "@/lib/cdn-purge";
 
 // Called from product/category writes and from every stock decrement, so it
@@ -51,6 +51,9 @@ export function invalidateFeed(): void {
   try {
     revalidateTag(cacheTag("products"), { expire: 0 });
     revalidateTag(cacheTag("categories"), { expire: 0 });
+    // The Merchant feed is a route handler cached by its own `revalidate`
+    // timer and reads the database directly, so no tag above reaches it.
+    revalidatePath("/google-feed");
   } catch {
     /* Ignore if invoked outside Next.js request lifecycle */
   }
